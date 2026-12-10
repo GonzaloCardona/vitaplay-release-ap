@@ -38,3 +38,12 @@ int iap2_build_carplay_start(unsigned char *out, int cap, const char *ssid, cons
  * StartCallStateUpdates). index 0..4; returns the frame length, or -1 when the index is out of
  * range or it did not fit. */
 int iap2_build_subscription(unsigned char *out, int cap, int index);
+
+/* Build StartHIDMsgHandler (0x6800) for the Media Playback Remote: params 0=componentId(0),
+ * 1=vendorId(2), 2=productId(1), 4=HID report descriptor (consumer play/pause/next/prev).
+ * Sent after the subscriptions. Returns the frame length, or -1 if it did not fit. */
+int iap2_build_hid_start(unsigned char *out, int cap);
+
+/* Build StopHIDMsgHandler (0x6803) for the Media Playback Remote (param 0=componentId(0)).
+ * Returns the frame length, or -1 if it did not fit. */
+int iap2_build_hid_stop(unsigned char *out, int cap);

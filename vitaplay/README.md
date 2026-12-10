@@ -89,6 +89,22 @@ wifi_channel=0                   # optional; 0 lets the phone scan
 (`iap_relay=` from the bridge era is obsolete — the iAP2 tunnel now runs on the Vita — and is
 ignored.)
 
+### Router-free AP mode (experimental)
+
+Instead of joining a router, the Vita can be its own Wi-Fi access point: set `ap_mode=1` in
+`ux0:data/VitaPlay/config.txt` (see `config.example.txt`) and install the `vitauap` kernel plugin.
+
+1. Copy `vitauap.skprx` (shipped inside the VPK at `ux0:app/VPLY00001/vitauap.skprx`) and add it
+   under `*KERNEL` in `ux0:tai/config.txt` next to `vitaplaybt.skprx`, then reboot.
+2. With `ap_mode=1`, launch VitaPlay. It asks the plugin to raise the SoftAP **under the running
+   app** (the reverse order kernel-panics), configures `wlan0` as `192.168.5.1/24` and runs a small
+   DHCP server.
+3. On the iPhone, join the open network **VitaPlay-CP** and connect as usual.
+
+`ux0:data/VitaPlay/softap.log` records the bring-up; VitaPlay's `log.txt` shows whether the AP came
+up or fell back to station mode. **Do not launch another app while the AP is up** (reboot to
+recover) — the AP only exists alongside VitaPlay.
+
 ## Build
 
 ```sh
@@ -109,8 +125,8 @@ make assets     # regenerate the LiveArea images (needs Java)
 - A way to copy files to the Vita: USB (VitaShell → `SELECT` for USB), or FTP (VitaShell → `SELECT`,
   then connect to the shown `ftp://<vita-ip>:1337/`).
 - An **MFi accessory identity** — not shipped; see step 4.
-- An **iPhone** and a **Wi-Fi network both devices join** (this build still needs a shared router;
-  router-free is research-only — see the main README).
+- An **iPhone** and a **Wi-Fi network both devices join** — or `ap_mode=1` so the Vita is the
+  access point itself (experimental, see *Router-free AP mode* above).
 
 ### Step 1 — Install the app
 

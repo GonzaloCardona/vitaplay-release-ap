@@ -20,7 +20,10 @@ void buf_reserve(buf_t *b, size_t extra) {
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->len + extra) cap *= 2;
     uint8_t *data = realloc(b->data, cap);
-    if (!data) abort();
+    if (!data) {
+        vp_log("out of memory (buffer of %u bytes)", (unsigned)cap);
+        abort();
+    }
     b->data = data;
     b->cap = cap;
 }

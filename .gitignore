@@ -21,5 +21,13 @@ pairings.txt
 .DS_Store
 build.log
 
+# Experiment logs and captures (local runs only, never published)
+EXPE/
+*.log
+log.txt
+
+# Dumped system firmware segments (proprietary, not distributable)
+scewlanbt_seg*.bin
+
 # ship the standalone kernel plugin at the repo root (same file that is bundled in the VPK)
 !/vitaplaybt.skprx

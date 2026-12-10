@@ -169,11 +169,16 @@ static void rx_push(const unsigned char *p, int n) {
 
 static void log_line(const char *fmt, ...) {
     char line[512];
+    SceUInt32 us = ksceKernelGetSystemTimeLow();
+    int off = snprintf(line, sizeof(line), "[%u.%03u] ",
+                       (unsigned)(us / 1000000u), (unsigned)((us / 1000u) % 1000u));
+    if (off < 0) off = 0;
     va_list args;
     va_start(args, fmt);
-    int n = vsnprintf(line, sizeof(line) - 1, fmt, args);
+    int n = vsnprintf(line + off, sizeof(line) - 1 - off, fmt, args);
     va_end(args);
     if (n < 0) return;
+    n += off;
     if (n > (int)sizeof(line) - 2) n = sizeof(line) - 2;
     line[n++] = '\n';
     SceUID fd = ksceIoOpen(LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
@@ -182,11 +187,28 @@ static void log_line(const char *fmt, ...) {
     ksceIoClose(fd);
 }
 
+/* Refuse the iPhone's BNEP/PAN connection (see module_start). Set from a file at load time. */
+static volatile int g_drop_pan = 1;
+static volatile unsigned g_pan_refused;
+
 /* The hook. Runs in SceBt's RX thread context -> do the minimum: snapshot into the ring. */
 static int hook_l2cap_sig(void *conn, const unsigned char *pdu, int len) {
     /* Only snapshot the channels we drive: L2CAP signaling (CID 1), our RFCOMM channel and our SDP
      * channel. This keeps the iPhone's high-volume PAN/mDNS traffic from flooding the ring. */
     unsigned cid = (pdu && len >= 8) ? (pdu[6] | (pdu[7] << 8)) : 0xFFFF;
+    if (g_drop_pan && cid == 1 && len >= 14 && pdu[8] == 0x02 &&
+        (pdu[12] | (pdu[13] << 8)) == 0x000f) {
+        /* The iPhone dials BNEP (PSM 0x000f) because SceBt's SDP advertises a PAN service, and
+         * iOS then shows a Bluetooth "Ethernet" interface that competes with Wi-Fi for the
+         * default route - the prime suspect for Wi-Fi going quiet right after the BT connect.
+         * Rewrite the PSM to an unsupported one so SceBt refuses through its normal error
+         * path (CONNECTION_RSP result=2) and the iPhone never gets a PAN. The buffer is the
+         * stack's own RX frame, so it is writable; the ring snapshot below keeps the original
+         * bytes as evidence. */
+        ((unsigned char *)pdu)[12] = 0xff;
+        ((unsigned char *)pdu)[13] = 0x00;
+        g_pan_refused++;
+    }
     if (cid == 1 || cid == OUR_SCID || cid == SDP_SCID) {
         unsigned w = g_wr;
         if (w - g_rd >= RING_SLOTS) {
@@ -341,13 +363,38 @@ static void drain(void) {
     }
 }
 
+static volatile int g_inq_rc = -12345; /* last ksceBtSetInquiryScan(1) result, logged on change */
+
+static void pairing_assist(void);
+
 static int worker(SceSize args, void *argp) {
     unsigned last_dropped = 0;
+    unsigned last_pan = 0;
+    int tick = 0;
     while (!g_exiting) {
         drain();
+        pairing_assist();
         if (g_dropped != last_dropped) {
             log_line("(ring overflow: %u PDUs dropped)", g_dropped);
             last_dropped = g_dropped;
+        }
+        if (g_pan_refused != last_pan) {
+            log_line("BNEP/PAN CONNECTION_REQ refused (PSM 0x000f rewritten): %u so far",
+                     g_pan_refused);
+            last_pan = g_pan_refused;
+        }
+        /* Re-assert discoverability every ~5 s: the BT manager can clear inquiry scan, and the
+         * iPhone then stops seeing the Vita in its Bluetooth search. Log only when it changes. */
+        if (++tick >= 50) {
+            tick = 0;
+            if (ksceBtGetConfiguration() & 0x8) {
+                int rc = ksceBtSetInquiryScan(1);
+                if (rc != g_inq_rc) {
+                    log_line("inquiry scan re-assert: rc=0x%x%s", (unsigned)rc,
+                             rc < 0 ? " (rejected; iPhone will not see the Vita)" : "");
+                    g_inq_rc = rc;
+                }
+            }
         }
         ksceKernelDelayThread(100 * 1000);
     }
@@ -355,9 +402,47 @@ static int worker(SceSize args, void *argp) {
     return 0;
 }
 
-/* Bluetooth event callback, purely for context in the log (so PDUs line up with connect/disconnect). */
+/* Pairing assist: an iPhone-initiated pairing asks the accessory to confirm a numeric-comparison
+ * code (or to supply a PIN). SceBt delivers that request to this callback, not the event queue, so
+ * we record it here and answer from the worker thread (never inside the callback itself: SceBt's
+ * context may hold its lock). Replying when nothing is pending just returns an error code, so
+ * probing after each callback/event is harmless. */
+static volatile int g_cb_args[4];
+static volatile unsigned g_cb_hits;
+static volatile unsigned g_ev_hits; /* events carrying a device MAC (see bt_event_thread) */
+static volatile unsigned g_pair_mac0, g_pair_mac1;
+
 static void bt_cb(int r0, int r1, int r2, int r3) {
-    (void)r0; (void)r1; (void)r2; (void)r3;
+    g_cb_args[0] = r0; g_cb_args[1] = r1; g_cb_args[2] = r2; g_cb_args[3] = r3;
+    __sync_synchronize();
+    g_cb_hits++;
+}
+
+static void pairing_assist(void) {
+    static unsigned seen_cb, seen_ev;
+    static int last_conf = 0x7fffffff, last_pin = 0x7fffffff;
+    unsigned cb = g_cb_hits, ev = g_ev_hits;
+    if (cb == seen_cb && ev == seen_ev) return;
+    int new_cb = cb != seen_cb;
+    seen_cb = cb;
+    seen_ev = ev;
+    if (new_cb)
+        log_line("BT-callback args=%08x %08x %08x %08x", (unsigned)g_cb_args[0],
+                 (unsigned)g_cb_args[1], (unsigned)g_cb_args[2], (unsigned)g_cb_args[3]);
+    unsigned m0 = g_pair_mac0, m1 = g_pair_mac1;
+    if (!m0 && !m1) return;
+    int conf = ksceBtReplyUserConfirmation(m0, m1, 1);
+    if (conf != last_conf) {
+        log_line("pair: ReplyUserConfirmation -> 0x%x%s", (unsigned)conf,
+                 conf == 0 ? " (accepted)" : "");
+        last_conf = conf;
+    }
+    static const unsigned char pin[4] = {'0', '0', '0', '0'};
+    int pr = ksceBtReplyPinCode(m0, m1, (unsigned char *)pin, 4);
+    if (pr != last_pin) {
+        log_line("pair: ReplyPinCode(0000) -> 0x%x%s", (unsigned)pr, pr == 0 ? " (accepted)" : "");
+        last_pin = pr;
+    }
 }
 
 /* Open one outbound L2CAP channel to `psm` with our source CID `scid`: create a key-4 channel (so
@@ -383,15 +468,25 @@ static unsigned char *open_l2cap_channel(void *conn, unsigned psm, unsigned scid
 
 /* On iPhone connect, open BOTH channels we need: the RFCOMM channel (PSM 0x0003) that carries the
  * RFCOMM multiplexer + the iAP2 DLC, and the SDP channel (PSM 0x0001) used to discover the iAP2
- * RFCOMM server-channel number. SceBt adopts + configures each; drain() then drives RFCOMM/SDP. */
-static void try_rfcomm_connreq(unsigned int mac0, unsigned int mac1) {
-    if (!g_internals_ok) return;
+ * RFCOMM server-channel number. SceBt adopts + configures each; drain() then drives RFCOMM/SDP.
+ * Returns 0 when the channels were opened, -1 when SceBt has no connection object for this MAC
+ * yet (it can lag the connect event), -2 when the BT lock was busy. */
+static int try_rfcomm_connreq(unsigned int mac0, unsigned int mac1) {
+    if (!g_internals_ok) return -1;
     if (g_bt_lock() != 0) {
         log_line("  open: BT lock busy, skipping");
-        return;
+        return -2;
     }
     void *conn = g_conn_get(g_state_block, 1, mac0, mac1);
     if (conn) {
+        /* A late connect event for the link we are already driving must not tear down the live
+         * iAP2 pipe: reopening resets the RFCOMM state under the app's feet. Same conn object
+         * plus an up pipe means this is the same session, so keep it. */
+        if (g_pipe_up && conn == g_conn) {
+            log_line("  open: iAP2 pipe already up on conn=%p, keeping it", conn);
+            g_bt_unlock();
+            return 0;
+        }
         g_conn = conn;
         g_config_sent = 0;
         g_dcid = 0; g_cfg_rsp_ok = 0; g_cfg_req_seen = 0; g_sabm_sent = 0; g_our_chan = 0;
@@ -405,8 +500,10 @@ static void try_rfcomm_connreq(unsigned int mac0, unsigned int mac1) {
                  OUR_SCID, SDP_SCID, conn, mac0, mac1);
     } else {
         log_line("  open: conn_get NULL for %08x:%08x", mac0, mac1);
+        return -1;
     }
     g_bt_unlock();
+    return 0;
 }
 
 /* Step 2 of the channel open: once the iPhone accepts our CONN_REQ (CONNECTION_RSP result=0 for
@@ -666,6 +763,12 @@ static int bt_event_thread(SceSize args, void *argp) {
                      ev.id, ev.mac0, ev.mac1,
                      *(uint32_t *)&ev.data[0], *(uint32_t *)&ev.data[4],
                      *(uint32_t *)&ev.data[8], *(uint32_t *)&ev.data[12]);
+            if (ev.mac0 || ev.mac1) {
+                g_pair_mac0 = ev.mac0;
+                g_pair_mac1 = ev.mac1;
+                __sync_synchronize();
+                g_ev_hits++;
+            }
             /* TX round-trip test: when a device connects (event 0x05), send it an L2CAP echo
              * request via SceBt's own exported test function, and watch our RX hook catch the
              * ECHO_RSP (code 0x09). Proves we can inject L2CAP AND correlate the reply. */
@@ -675,8 +778,19 @@ static int bt_event_thread(SceSize args, void *argp) {
                                                           (int)(uintptr_t)echo, (int)sizeof(echo));
                 log_line("  -> TX echo to %08x:%08x : 0x%08x (watch for ECHO_RSP/0x09)",
                          ev.mac0, ev.mac1, (unsigned)r);
-                /* Then the real experiment: a CONNECTION_REQUEST to the RFCOMM PSM. */
-                try_rfcomm_connreq(ev.mac0, ev.mac1);
+                /* Then the real experiment: a CONNECTION_REQUEST to the RFCOMM PSM.
+                 * SceBt may register the connection object a moment after the event fires,
+                 * so retry conn_get for up to ~1 s instead of giving up on the first miss.
+                 * Kept short so later events (e.g. a disconnect) are not processed stale. */
+                int orc = -1;
+                for (int i = 0; i < 10 && !g_exiting; i++) {
+                    orc = try_rfcomm_connreq(ev.mac0, ev.mac1);
+                    if (orc == 0) break;
+                    if (orc == -1) ksceKernelDelayThreadCB(100 * 1000);
+                    else ksceKernelDelayThreadCB(10 * 1000);
+                }
+                if (orc != 0)
+                    log_line("  open gave up after retries (last rc=%d)", orc);
             }
         } else {
             ksceKernelDelayThreadCB(100 * 1000);
@@ -691,6 +805,27 @@ int module_start(SceSize argc, const void *args) {
     ksceIoMkdir("ux0:data/VitaPlay", 0777);
     log_line("---- l2capprobe loaded ----");
     log_line("bluetooth configuration: 0x%x", ksceBtGetConfiguration());
+    /* Default: refuse BNEP so the iPhone does not create a Bluetooth Ethernet interface.
+     * An empty ux0:data/VitaPlay/keep_pan.txt restores the old behaviour for an A/B run. */
+    {
+        SceUID fd = ksceIoOpen("ux0:data/VitaPlay/keep_pan.txt", SCE_O_RDONLY, 0);
+        if (fd >= 0) {
+            ksceIoClose(fd);
+            g_drop_pan = 0;
+        }
+        log_line("iPhone BNEP/PAN connection: %s", g_drop_pan
+                     ? "refused (empty ux0:data/VitaPlay/keep_pan.txt allows it)"
+                     : "allowed (keep_pan.txt present)");
+    }
+    /* Make the Vita discoverable/pairable so the iPhone can find it on its own (without having to
+     * open the Vita's Bluetooth settings to trigger a search). Re-asserted by the worker. */
+    if (ksceBtGetConfiguration() & 0x8) {
+        g_inq_rc = ksceBtSetInquiryScan(1);
+        log_line("inquiry scan ON (discoverable): rc=0x%x%s", (unsigned)g_inq_rc,
+                 g_inq_rc < 0 ? " (failed; iPhone will not see the Vita)" : "");
+    } else {
+        log_line("bluetooth disabled; cannot make the Vita discoverable yet");
+    }
 
     tai_module_info_t info;
     info.size = sizeof(info);

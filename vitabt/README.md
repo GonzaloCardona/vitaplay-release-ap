@@ -14,7 +14,8 @@ that cracked it — read [`../FINDINGS.md`](../FINDINGS.md). This README is the 
 
 > **Related:** [`../vitauap/`](../vitauap/) is a sibling library for the *other* radio — driving the
 > Vita's **Wi-Fi into access-point (uAP) mode** so a phone can join the Vita with no router. It's the
-> router-free counterpart to this Bluetooth bootstrap (research-stage; see `../FINDINGS.md` §8).
+> router-free counterpart to this Bluetooth bootstrap (now working: WPA2 AP, DHCP, bidirectional
+> traffic; see `../FINDINGS.md` §8).
 
 > **Firmware:** the kernel plugin's reverse-engineered offsets are for **firmware 3.65**. On other
 > firmware you must re-derive the handful of `SceBt` functions (see FINDINGS.md §4 and the comments
@@ -104,9 +105,10 @@ pipe — read [`../vitaplay/src/btboot.c`](../vitaplay/src/btboot.c) and
 
 ## Prerequisites the plugin assumes
 
-- **Pairing an iPhone** needs SceBt's "allow unsupported device" patch (the well-known VitaControl
-  trick; set the device flag bits `0x11000`). Without it SceBt refuses the pairing. The plugin does
-  not do this for you — pair the iPhone first (Settings → Bluetooth) with that patch in place.
+- **Pairing an iPhone.** The plugin answers the iPhone's pairing prompts itself (numeric-comparison
+  confirmation and PIN `0000`) and keeps the Vita discoverable by re-asserting inquiry scan. If
+  SceBt still refuses the pairing, apply the "allow unsupported device" patch (the well-known
+  VitaControl trick; set the device flag bits `0x11000`).
 - The iPhone must be **connected** (on its Bluetooth screen / actively connected) for the plugin to
   find its connection object and open the channel.
 

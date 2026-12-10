@@ -1,0 +1,27 @@
+# VitaPlay - ux0:data/VitaPlay/config.txt (todas las claves son opcionales)
+# Lineas con # se ignoran. Sin este archivo la app usa Wi-Fi modo estacion.
+
+# Modo AP sin router: la Vita crea su propia red "VitaPlay-CP" (abierta).
+# Requiere el plugin vitauap.skprx cargado al arrancar por taiHEN.
+ap_mode=1
+
+# Nombre que se anuncia por mDNS.
+#name=VitaPlay
+
+# Direccion Bluetooth del helper de emparejamiento (por defecto la del dispositivo).
+#bt_mac=00:00:00:00:00:00
+
+# Reloj de captura pedido al iPhone.
+#fps=60
+
+# Reloj dia/noche: auto (por la hora de la Vita), day o night.
+#night_mode=auto
+
+# --- Solo modo estacion (con router) ---
+# Relay iAP2 opcional (PlayPort en el Mac): ip:puerto
+#iap_relay=192.168.1.10:7140
+# SSID/contrasena con los que el iPhone se une (por defecto: la red a la que esta conectada la Vita)
+#wifi_ssid=MiRed
+#wifi_pass=micontrasena
+#wifi_channel=6
+#wifi_security=2

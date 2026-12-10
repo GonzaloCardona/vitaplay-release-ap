@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -138,19 +139,23 @@ static void build_response(buf_t *b, uint16_t id) {
     patch_rdlength(b, at);
 }
 
-static void send_response(const struct sockaddr_in *to, uint16_t id) {
+static int send_response(const struct sockaddr_in *to, uint16_t id) {
     buf_t packet = {0};
     build_response(&packet, id);
-    sendto(sock, packet.data, packet.len, 0, (const struct sockaddr *)to, sizeof(*to));
+    int rc = sendto(sock, packet.data, packet.len, 0, (const struct sockaddr *)to, sizeof(*to));
+    if (rc < 0)
+        vp_log("mDNS: sendto %s:%u failed errno=%d", inet_ntoa(to->sin_addr),
+               (unsigned)ntohs(to->sin_port), errno);
     buf_free(&packet);
+    return rc;
 }
 
-static void announce(void) {
+static int announce(void) {
     struct sockaddr_in group = {0};
     group.sin_family = AF_INET;
     group.sin_port = htons(MDNS_PORT);
     group.sin_addr.s_addr = inet_addr(MDNS_GROUP);
-    send_response(&group, 0);
+    return send_response(&group, 0);
 }
 
 /* Reads a possibly compressed name as lowercase dotted text. */
@@ -189,6 +194,17 @@ static bool question_matches(const char *name, uint16_t type) {
     return false;
 }
 
+/* Log each distinct question once: the log then shows what the phone searches for
+ * (_airplay._tcp.local and friends) without one line per re-query. */
+static void log_query_once(const char *name, uint16_t type, const struct sockaddr_in *from) {
+    static char seen[12][128];
+    static int seen_count;
+    for (int i = 0; i < seen_count; i++)
+        if (strcmp(seen[i], name) == 0) return;
+    if (seen_count < 12) snprintf(seen[seen_count++], sizeof(seen[0]), "%s", name);
+    vp_log("mDNS query '%s' type %u from %s", name, type, inet_ntoa(from->sin_addr));
+}
+
 static void *mdns_thread(void *arg) {
     (void)arg;
     uint8_t packet[1500];
@@ -204,25 +220,43 @@ static void *mdns_thread(void *arg) {
         uint16_t questions = get_u16be(packet + 4);
         size_t pos = 12;
         bool match = false;
-        for (int q = 0; q < questions && !match; q++) {
+        for (int q = 0; q < questions; q++) {
             char name[256];
             if (!read_name(packet, n, &pos, name, sizeof(name)) || pos + 4 > (size_t)n) break;
             uint16_t type = get_u16be(packet + pos);
             pos += 4;
-            match = question_matches(name, type);
+            log_query_once(name, type, &from);
+            if (!match && question_matches(name, type)) match = true;
         }
         if (!match) continue;
         announce();
-        /* Legacy one-shot resolvers query from an ephemeral port and need a unicast reply. */
-        if (ntohs(from.sin_port) != MDNS_PORT) send_response(&from, get_u16be(packet));
+        /* Answer the querier directly as well. In AP mode wlan0 has no multicast route
+         * (sendto to 224.0.0.1 fails with EHOSTUNREACH), so the multicast announce may never
+         * leave the Vita; iOS accepts a unicast reply on its mDNS socket. */
+        send_response(&from, get_u16be(packet));
     }
     return NULL;
 }
 
 static void *announce_thread(void *arg) {
     (void)arg;
+    int logged = 0;
     for (int i = 0;; i++) {
-        announce();
+        int rc = announce();
+        /* One line settles whether multicast TX works for the mDNS group in AP mode: the
+         * probe to 224.0.0.1 fails with EHOSTUNREACH, but 224.0.0.251 may route differently. */
+        if (!logged) {
+            logged = 1;
+            vp_log("mDNS: multicast announce -> %d errno=%d", rc, rc < 0 ? errno : 0);
+        }
+        /* Multicast may not reach the phone in AP mode, so also push the announcement
+         * straight to its mDNS port: some clients accept an unsolicited unicast response into
+         * their cache, and then they know the AirPlay TXT record (pk, features, flags). */
+        struct sockaddr_in to = {0};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(MDNS_PORT);
+        to.sin_addr.s_addr = inet_addr("192.168.5.2");
+        send_response(&to, 0);
         sleep(i < 3 ? 1 : 60);
     }
     return NULL;

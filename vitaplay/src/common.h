@@ -39,6 +39,7 @@ typedef struct {
     int height;
     int fps;
     int night_mode; /* -1 automatic by the Vita's clock, 0 always day, 1 always night */
+    int ap_mode;    /* 1 = the Vita is its own Wi-Fi AP (config.txt ap_mode=1, no router) */
 } vp_config;
 
 extern vp_config g_config;

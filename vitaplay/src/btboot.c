@@ -52,7 +52,9 @@ static void send_wifi_config(iap2_link *link) {
     int n = iap2_build_wifi_config(msg, sizeof(msg), g_config.wifi_ssid, g_config.wifi_pass,
                                    g_config.wifi_security, g_config.wifi_channel);
     if (n > 0 && iap2_link_send_control(link, msg, (size_t)n, now_ms()) == 0)
-        vp_log("iap2 tx=0x5703 wifi-config ssid=%s", g_config.wifi_ssid);
+        vp_log("iap2 tx=0x5703 wifi-config ssid=%s pass=%s security=%d channel=%d",
+               g_config.wifi_ssid, g_config.wifi_pass[0] ? "set" : "EMPTY", g_config.wifi_security,
+               g_config.wifi_channel);
     else
         vp_log("iap2 0x5703 build/send failed (%d)", n);
 }
@@ -65,7 +67,8 @@ static void send_carplay_start(iap2_link *link) {
                                      AIRPLAY_PORT, g_config.device_id, g_identity.public_key_hex,
                                      g_config.source_version);
     if (n > 0 && iap2_link_send_control(link, msg, (size_t)n, now_ms()) == 0)
-        vp_log("iap2 tx=0x4301 carplay-start ip=%s port=%d", g_config.ip, AIRPLAY_PORT);
+        vp_log("iap2 tx=0x4301 carplay-start ip=%s port=%d ssid=%s pass=%s", g_config.ip,
+               AIRPLAY_PORT, g_config.wifi_ssid, g_config.wifi_pass[0] ? "set" : "EMPTY");
     else
         vp_log("iap2 0x4301 build/send failed (%d)", n);
 }
@@ -127,7 +130,19 @@ static void handle_control(iap2_link *link, const unsigned char *data, size_t le
         }
         break;
     }
-    case 0xaa05: vp_log("iap2 *** MFi AUTHENTICATION SUCCEEDED (0xaa05) ***"); break;
+    case 0xaa05: { /* auth done: subscribe + start the media-playback HID remote, as a head unit */
+        vp_log("iap2 *** MFi AUTHENTICATION SUCCEEDED (0xaa05) ***");
+        for (int i = 0; i < 5; i++) {
+            unsigned char sub[128];
+            int sn = iap2_build_subscription(sub, sizeof(sub), i);
+            if (sn > 0) iap2_link_send_control(link, sub, (size_t)sn, now_ms());
+        }
+        unsigned char hid[128];
+        int hn = iap2_build_hid_start(hid, sizeof(hid));
+        if (hn > 0 && iap2_link_send_control(link, hid, (size_t)hn, now_ms()) == 0)
+            vp_log("iap2 tx=0x6800 media-playback HID remote started");
+        break;
+    }
     case 0xaa04: vp_log("iap2 MFi AUTHENTICATION FAILED (0xaa04)"); break;
     case 0x5702: /* RequestAccessoryWiFiConfigurationInformation */
         vp_log("iap2 rx=0x5702 request-wifi-configuration");
@@ -142,7 +157,7 @@ static void handle_control(iap2_link *link, const unsigned char *data, size_t le
         vp_log("iap2 rx=0x4e0e device-transport-identifier; resending 0x5703");
         send_wifi_config(link);
         break;
-    default: break;
+    default: vp_log("iap2 rx=0x%04x (unhandled)", msgid); break;
     }
 }
 
@@ -158,8 +173,17 @@ static void *btboot_thread(void *arg) {
     iap2_link_state last_state = IAP2_LINK_IDLE;
     int ident_sent = 0;
     int logged_wait = 0;
+    int64_t last_hb = 0;
 
     for (;;) {
+        /* Heartbeat: its absence in log.txt after some timestamp is how we tell a hung or
+         * crashed app from a quiet one (the BT plugin keeps logging while the app is dead). */
+        int64_t hb_now = now_ms();
+        if (hb_now - last_hb >= 5000) {
+            last_hb = hb_now;
+            vp_log("hb: bt=%d link=%s", vpbt_status(),
+                   link ? statename(iap2_link_get_state(link)) : "-");
+        }
         int up = vpbt_status();
         if (up == 1 && !link) {
             iap2_link_config cfg;
@@ -176,7 +200,7 @@ static void *btboot_thread(void *arg) {
             link = NULL;
             vp_log("iap2 bootstrap: pipe down (%d), link freed", up);
         } else if (up != 1 && !logged_wait) {
-            vp_log("iap2 bootstrap: waiting for the iPhone (plugin resident=%d)", up);
+            vp_log("iap2 bootstrap: waiting for the iPhone (bt pipe=%d; 0 = plugin idle or not loaded)", up);
             logged_wait = 1;
         }
 
@@ -186,12 +210,15 @@ static void *btboot_thread(void *arg) {
             int got;
             while ((got = vpbt_read(buf, sizeof(buf))) > 0)
                 iap2_link_feed(link, buf, (size_t)got, t);
+            if (got < 0) vp_log("vpbt_read error %d", got);
             int64_t dl = iap2_link_next_deadline(link);
             if (dl >= 0 && t >= dl) iap2_link_advance(link, t);
             unsigned char out[512];
             size_t n;
-            while ((n = iap2_link_output(link, out, sizeof(out))) > 0)
-                vpbt_write(out, (int)n);
+            while ((n = iap2_link_output(link, out, sizeof(out))) > 0) {
+                int w = vpbt_write(out, (int)n);
+                if (w != (int)n) vp_log("vpbt_write short: %d of %d bytes", w, (int)n);
+            }
             iap2_link_event ev;
             while (iap2_link_poll_event(link, &ev)) {
                 if (ev.type == IAP2_LINK_EVENT_CONTROL)

@@ -281,14 +281,21 @@ spaces.) With `wlan0` addressed and up, a plain userland UDP socket bound to `:6
 iPhone's DHCP DISCOVER**, and a minimal DHCP server answers with an OFFER/ACK. So uplink
 (phone → Vita) and the whole IP-stack integration are proven.
 
-**The open item — downlink (Vita → phone).** The DHCP OFFER is received, built and `sendto()`-s
-successfully, but the phone never sees it. The strong hypothesis, by direct analogy to the
-command-path `bss_type` fix, is that the host's **data TX** path tags outgoing `wlan0` frames with the
-*station* `bss_type` in the per-packet TxPD, so the firmware won't place them on the uAP BSS. Uplink
-works because the firmware delivers received frames regardless; downlink needs the TxPD `bss_type` set
-to uAP. The next step is to find the per-frame transmit function, read its TxPD, and stamp
-`bss_type=uAP` — the mirror of the `cmdbuf[9]=0x10` command fix.
+**The downlink fix.** Exactly as hypothesized: the host's per-frame data TX path stamped the
+*station* `bss_type` into the TxPD, so the firmware never placed the Vita's frames on the uAP BSS.
+The fix is a `taiInjectData` patch at `seg0+0x24b4` in `SceWlanBt` that rewrites the TxPD
+`bss_type` to uAP for every outgoing frame. With it, the phone's DHCP request is answered and
+traffic flows in **both directions** (bidirectional ICMP, mDNS queries from the phone, and the AP
+answers them).
 
-**Status:** router-free is **proven viable** — AP up under a live app, interface self-configured, phone
-associated, uplink + DHCP working — with **downlink delivery the one unsolved piece.** The
-router-based path in sections 2–6 is the working, shipping configuration.
+**WPA2.** The firmware accepts the WPA2-PSK TLVs alongside SSID/channel: ENCRY_PROTOCOL `0x140`
+(`PROTOCOL_WPA2 = 0x20`), AKMP `0x141` (`KEY_MGMT_PSK = 0x02`), PWK/GWK cipher `0x191`/`0x192`
+(`CIPHER_AES_CCMP = 0x08`) and WPA_PASSPHRASE `0x13c`, with `key_mgmt_operation = 0` so the
+firmware itself runs the 4-way handshake. The passphrase comes from `ux0:data/VitaPlay/ap_pass.txt`.
+If the firmware rejects the secured config, the plugin retries the AP in open mode, and reports
+which security actually came up (`config= start= sec=` in `ap_ready.txt`) so the app hands the
+iPhone matching credentials.
+
+**Status:** router-free **works** end-to-end at the network level — AP up in WPA2 under a live app,
+interface self-configured, phone associated, DHCP both ways, bidirectional traffic and mDNS
+discovery. Both configurations (shared router and Vita-as-AP) are usable.

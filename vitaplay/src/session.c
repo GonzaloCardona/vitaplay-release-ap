@@ -323,6 +323,13 @@ static void tunnel_pump(session *s, iap2_link *link, const unsigned char mac6[6]
                     if (sn > 0) iap2_link_send_control(link, sub, (size_t)sn, tunnel_now_ms());
                 }
                 vp_log("iAP2 tunnel tx subscriptions (now-playing/power/comms/call/route)");
+                /* Start the media-playback HID remote, as a head unit does right after subscribing. */
+                {
+                    unsigned char hid[128];
+                    int hn = iap2_build_hid_start(hid, sizeof(hid));
+                    if (hn > 0 && iap2_link_send_control(link, hid, (size_t)hn, tunnel_now_ms()) == 0)
+                        vp_log("iAP2 tunnel tx=0x6800 media-playback HID remote started");
+                }
             } else if (msgid == 0xaa04) {
                 vp_log("iAP2 tunnel MFi AUTH FAILED (0xaa04)");
             } else if (msgid == 0x5702 || msgid == 0x4e0e) {
@@ -624,7 +631,13 @@ static void handle_request(session *s, const rtsp_msg *req, buf_t *out) {
     buf_t body = {0};
     const char *path = req->path;
     bool quiet = ends_with_ci(path, "/feedback") || ends_with_ci(path, "/command");
-    if (!quiet) vp_log("rx %s %s (%u bytes)", req->method, path, (unsigned)req->body_len);
+    if (!quiet) {
+        vp_log("rx %s %s %s (%u bytes)", req->method, path, req->protocol,
+               (unsigned)req->body_len);
+        /* Headers tell the clients apart (iPhone AirPlay vs a browser probing the port). */
+        for (int i = 0; i < req->header_count; i++)
+            vp_log("   %s: %s", req->header_name[i], req->header_value[i]);
+    }
 
     if (strcmp(req->method, "SETUP") == 0) {
         status = handle_setup(s, req, &body);
@@ -713,6 +726,12 @@ static void *control_thread(void *arg) {
         for (;;) {
             rtsp_msg req;
             used = rtsp_parse(plain.data, plain.len, &req);
+            if (used < 0) {
+                /* Keep the first 64 bytes so a client speaking something else isn't invisible. */
+                char hex[3 * 64 + 1];
+                hex_encode(hex, plain.data, plain.len < 64 ? plain.len : 64);
+                vp_log("control: unparsable request (%u bytes): %s", (unsigned)plain.len, hex);
+            }
             if (used <= 0) break;
             buf_consume(&plain, used);
             buf_clear(&out);

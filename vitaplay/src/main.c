@@ -14,6 +14,7 @@
 #include <psp2/touch.h>
 #include <vita2d.h>
 
+#include "apmode.h"
 #include "btboot.h"
 #include "common.h"
 #include "crypto.h"
@@ -83,6 +84,7 @@ static void load_config(void) {
         else if (strncmp(line, "wifi_pass=", 10) == 0) snprintf(c->wifi_pass, sizeof(c->wifi_pass), "%s", line + 10);
         else if (strncmp(line, "wifi_channel=", 13) == 0) c->wifi_channel = atoi(line + 13);
         else if (strncmp(line, "wifi_security=", 14) == 0) c->wifi_security = atoi(line + 14);
+        else if (strncmp(line, "ap_mode=", 8) == 0) c->ap_mode = atoi(line + 8);
         else if (strncmp(line, "night_mode=", 11) == 0) {
             const char *v = line + 11;
             c->night_mode = strcmp(v, "night") == 0 ? 1 : strcmp(v, "day") == 0 ? 0 : -1;
@@ -101,11 +103,13 @@ static void write_bootstrap_file(void) {
     fclose(f);
 }
 
-static void net_init(void) {
+static void net_init(bool ap_mode) {
     sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
     SceNetInitParam param = {net_memory, sizeof(net_memory), 0};
     sceNetInit(&param);
-    sceNetCtlInit();
+    /* The station connection manager panics in AP mode (FINDINGS.md section 8): skip it
+     * there; apmode.c talks to wlan0 through the SceNetPs syscalls instead. */
+    if (!ap_mode) sceNetCtlInit();
 }
 
 static bool get_ip(char out[16]) {
@@ -165,7 +169,7 @@ static void draw_status(session_state state, bool overlay) {
     else
         draw_text(30, y, COLOR_DIM, "Set Wi-Fi from the home screen (before connecting)");
     y += 28;
-    draw_text(30, y, COLOR_DIM, "Paired phones: %d   Setup code: 3939   Details: %s/bootstrap.txt",
+    draw_text(30, y, COLOR_DIM, "Paired phones: %d   AirPlay code: 3939   Details: %s/bootstrap.txt",
               pairings_count(), APP_DIR);
     y += 28;
     draw_text(30, y, COLOR_DIM, "SELECT: toggle this panel   START+SELECT: quit");
@@ -245,6 +249,16 @@ static bool frame_wait(const char *message) {
     return !(pad.buttons & SCE_CTRL_START);
 }
 
+/* One-shot status frame for the blocking bring-up steps (no input). */
+static void show_message(const char *message) {
+    vita2d_start_drawing();
+    vita2d_clear_screen();
+    draw_text(30, 40, COLOR_TEXT, "VitaPlay");
+    draw_text(30, 90, COLOR_WARN, "%s", message);
+    vita2d_end_drawing();
+    vita2d_swap_buffers();
+}
+
 int main(void) {
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(222);
@@ -269,12 +283,30 @@ int main(void) {
     mfi_load();
     load_config();
 
-    net_init();
-    while (!get_ip(g_config.ip)) {
-        if (!frame_wait("Waiting for Wi-Fi. Connect the Vita to the same network as the iPhone.")) goto quit;
+    net_init(g_config.ap_mode != 0);
+    bool ap_failed = false;
+    if (g_config.ap_mode) {
+        show_message("Starting AP mode (VitaPlay-CP)...");
+        if (apmode_start() == 0) {
+            vp_log("AP mode up: wlan0 %s, SSID %s, DHCP server running", g_config.ip,
+                   g_config.wifi_ssid);
+        } else {
+            g_config.ap_mode = 0;
+            ap_failed = true;
+            vp_log("AP mode failed; falling back to Wi-Fi station");
+            show_message("AP mode failed - see log.txt/softap.log");
+        }
     }
-    vp_log("Wi-Fi up, IP %s", g_config.ip);
-    fill_ssid();
+    if (!g_config.ap_mode) {
+        while (!get_ip(g_config.ip)) {
+            if (!frame_wait(ap_failed
+                                ? "AP failed; waiting for Wi-Fi. Connect the Vita to a network."
+                                : "Waiting for Wi-Fi. Connect the Vita to the same network as the iPhone."))
+                goto quit;
+        }
+        vp_log("Wi-Fi up, IP %s", g_config.ip);
+        fill_ssid();
+    }
 
     if (video_init(g_config.width, g_config.height) != 0) vp_log("video decoder unavailable");
     write_bootstrap_file();

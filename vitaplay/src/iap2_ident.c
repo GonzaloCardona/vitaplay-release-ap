@@ -82,11 +82,13 @@ static const unsigned SENT_MESSAGES[] = {
     0xaa01, 0xaa03, 0x5000, 0x5002, 0x5200, 0x5203, 0xae00, 0xae02,
     0x4157, 0x4159, 0x4154, 0x4156, 0x4301, /* (0xae03 PowerSourceUpdate dropped for wireless) */
     0x5703, /* AccessoryWiFiConfigurationInformation */
+    0x6800, 0x6802, 0x6803, /* HID media-playback remote (see iap2_build_hid_start) */
 };
 static const unsigned RECEIVED_MESSAGES[] = {
     0xaa00, 0xaa02, 0xaa04, 0xaa05, 0xea00, 0xea01, 0x5001, 0x5201, 0x5202,
     0xae01, 0x4158, 0x4155, 0x4300,
     0x4e0d, 0x4e0e, 0x5702, /* wireless phone messages */
+    0x6801, /* HID out report */
 };
 
 int iap2_build_identification(unsigned char *out, int cap, const unsigned char mac6[6],
@@ -141,6 +143,17 @@ int iap2_build_identification(unsigned char *out, int cap, const unsigned char m
         p_void(&gb, 5);
         if (!gb.ok) return -1;
         p_bytes(&body, 17, g, gb.len);
+    }
+
+    /* group 18: iAP2HIDComponent { id=0, name, type=1 } (media-playback remote) */
+    {
+        unsigned char g[64];
+        buf_t gb = {g, sizeof(g), 0, 1};
+        p_u16(&gb, 0, 0);
+        p_str(&gb, 1, "Media Playback Remote");
+        p_u8(&gb, 2, 1);
+        if (!gb.ok) return -1;
+        p_bytes(&body, 18, g, gb.len);
     }
 
     /* group 24: WirelessCarPlayTransportComponent { id=1, ssid, void, supportsWifi=1, void, void } */
@@ -240,6 +253,48 @@ int iap2_build_carplay_start(unsigned char *out, int cap, const char *ssid, cons
 
     if (!body.ok) return -1;
     return finish_frame(out, body.len, 0x4301);
+}
+
+/*
+ * 0x6800 StartHIDMsgHandler for the Media Playback Remote. A head unit sends this right after
+ * the subscriptions; the phone then treats us as a media remote (and in practice opens the
+ * audio stream). HID report descriptor declares consumer controls: play/pause, next, previous.
+ */
+int iap2_build_hid_start(unsigned char *out, int cap) {
+    static const unsigned char descriptor[] = {
+        0x05, 0x0c,       /* Usage Page (Consumer) */
+        0x09, 0x01,       /* Usage (Consumer Control) */
+        0xa1, 0x01,       /* Collection (Application) */
+        0x15, 0x00,       /*   Logical Minimum (0) */
+        0x25, 0x01,       /*   Logical Maximum (1) */
+        0x75, 0x01,       /*   Report Size (1) */
+        0x95, 0x04,       /*   Report Count (4) */
+        0x09, 0xb0,       /*   Usage (Play) */
+        0x09, 0xb1,       /*   Usage (Pause) */
+        0x09, 0xb5,       /*   Usage (Scan Next Track) */
+        0x09, 0xb6,       /*   Usage (Scan Previous Track) */
+        0x81, 0x02,       /*   Input (Data,Var,Abs) */
+        0x75, 0x04,       /*   Report Size (4) */
+        0x95, 0x01,       /*   Report Count (1) */
+        0x81, 0x03,       /*   Input (Const) */
+        0xc0,             /* End Collection */
+    };
+    if (cap < 6 + 8) return -1;
+    buf_t body = {out + 6, cap - 6, 0, 1};
+    p_u16(&body, 0, 0);  /* component id (Media Playback) */
+    p_u16(&body, 1, 2);  /* HID vendor identifier */
+    p_u16(&body, 2, 1);  /* HID product identifier */
+    p_bytes(&body, 4, descriptor, (int)sizeof(descriptor));
+    if (!body.ok) return -1;
+    return finish_frame(out, body.len, 0x6800);
+}
+
+int iap2_build_hid_stop(unsigned char *out, int cap) {
+    if (cap < 6 + 8) return -1;
+    buf_t body = {out + 6, cap - 6, 0, 1};
+    p_u16(&body, 0, 0);
+    if (!body.ok) return -1;
+    return finish_frame(out, body.len, 0x6803);
 }
 
 int iap2_build_subscription(unsigned char *out, int cap, int index) {

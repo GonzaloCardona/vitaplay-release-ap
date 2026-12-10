@@ -5,11 +5,9 @@ A reverse-engineered technique (and reference kernel plugin) for driving the Vit
 This is the missing piece for *router-free* wireless CarPlay ([`../vitaplay/`](../vitaplay/)), but the
 capability is general: it's a SoftAP on the Vita.
 
-> **Status: research / partial.** The receive half is proven end-to-end — the AP comes up, an iPhone
-> associates and stays connected, and a userland DHCP server on the Vita receives the client's
-> requests. **Downlink (Vita → client) is not yet working**, so the client can't complete DHCP and
-> the link isn't usable for traffic yet. See [`../FINDINGS.md` §8](../FINDINGS.md) for the full story
-> and the exact next step. This is a toolkit and a write-up, not a finished feature.
+> **Status: working.** The AP comes up under a running app in **WPA2**, an iPhone associates, the
+> Vita's DHCP server hands it an address, and traffic flows **both ways** (bidirectional ICMP and
+> mDNS discovery answered by the Vita). See [`../FINDINGS.md` §8](../FINDINGS.md) for the full story.
 >
 > Experimental, GPL-3.0, as-is. Not affiliated with Apple or Sony.
 
@@ -69,13 +67,18 @@ cd plugin && make        # -> softap.skprx (a taiHEN kernel plugin)
 Boot-load it via taiHEN `config.txt` under `*KERNEL`. **Caution:** it drives the live Wi-Fi driver;
 a bad run can hiccup Wi-Fi — a reboot restores it. Run with Wi-Fi enabled but not connected.
 
-## The open item — downlink
+## Downlink and WPA2
 
-Frames from the Vita to the client aren't being delivered. The strong hypothesis (by analogy to the
-command-path fix) is that the host's **data-TX** path tags outgoing frames with the *station*
-`bss_type` in the per-packet TxPD, so the firmware won't put them on the uAP BSS. The next step is to
-find the per-frame transmit function (not the periodic `sub_02360` worker), read its TxPD, and stamp
-`bss_type = uAP` — the mirror of the command fix. Details and candidates are in `../FINDINGS.md` §8.
+Frames from the Vita to the client were being dropped because the host's **data-TX** path stamped
+the *station* `bss_type` into the per-packet TxPD, so the firmware never put them on the uAP BSS.
+The fix is a `taiInjectData` patch in `SceWlanBt` (`seg0+0x24b4`) that rewrites the TxPD
+`bss_type` to uAP for outgoing frames. With it the client completes DHCP and the link carries
+traffic both ways.
+
+The AP also runs in **WPA2-PSK** (AES-CCMP): the firmware accepts the WPA2 TLVs and runs the 4-way
+handshake itself. The passphrase is read from `ux0:data/VitaPlay/ap_pass.txt`; if the secured
+config is rejected the plugin retries in open mode and records which security actually came up in
+`ap_ready.txt`, so the app hands the phone matching credentials. Details in `../FINDINGS.md` §8.
 
 ## License
 

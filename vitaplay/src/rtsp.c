@@ -101,6 +101,10 @@ void rtsp_response(buf_t *out, const rtsp_msg *request, int status, const char *
     if (content_type) n += snprintf(head + n, sizeof(head) - n, "Content-Type: %s\r\n", content_type);
     const char *cseq = rtsp_header(request, "cseq");
     if (cseq) n += snprintf(head + n, sizeof(head) - n, "CSeq: %s\r\n", cseq);
+    if (strcmp(request->method, "OPTIONS") == 0)
+        n += snprintf(head + n, sizeof(head) - n,
+                      "Public: ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, "
+                      "GET_PARAMETER, SET_PARAMETER, POST, GET\r\n");
     snprintf(head + n, sizeof(head) - n, "Content-Length: %u\r\n\r\n", (unsigned)body_len);
     buf_append_str(out, head);
     buf_append(out, body, body_len);
