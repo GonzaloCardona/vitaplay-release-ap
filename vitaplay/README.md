@@ -130,7 +130,7 @@ make assets     # regenerate the LiveArea images (needs Java)
 
 ### Step 1 — Install the app
 
-Copy **`VitaPlay-beta.vpk`** to the Vita, open **VitaShell**, highlight the `.vpk`, press **✕**, and
+Copy **`VitaPlay.vpk`** to the Vita, open **VitaShell**, highlight the `.vpk`, press **✕**, and
 confirm the install. It installs as **VitaPlay** with title ID **`VPLY00001`**, and a VitaPlay bubble
 appears in the LiveArea.
 

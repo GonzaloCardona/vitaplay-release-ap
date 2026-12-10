@@ -6,7 +6,7 @@
 # Kernel plugin build outputs (rebuilt from source)
 **/stubs/
 *.skprx
-# The app VPK lives in vitaplay/ only as a build output; the shipped copy is VitaPlay-beta.vpk
+# The app VPK lives in vitaplay/ only as a build output; the shipped copy is /VitaPlay.vpk
 vitaplay/*.vpk
 # Secrets — the MFi identity must NEVER be committed
 **/offline-mfi/
