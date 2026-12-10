@@ -29,5 +29,6 @@ log.txt
 # Dumped system firmware segments (proprietary, not distributable)
 scewlanbt_seg*.bin
 
-# ship the standalone kernel plugin at the repo root (same file that is bundled in the VPK)
+# ship the standalone kernel plugins at the repo root (same files that are bundled in the VPK)
 !/vitaplaybt.skprx
+!/vitauap.skprx
